@@ -207,7 +207,7 @@ def ScopeCapsule.sdiff (s₁ s₂ : ScopeCapsule) : ScopeCapsule where
   -- Technically we could look at ordered sublists, but that's nontrivial.
   levelNames := s₁.levelNames.sdiffByPrefix s₂.levelNames
   currNamespace := s₁.currNamespace \ s₂.currNamespace
-  openDecls := s₁.openDecls.sdiff s₁.openDecls
+  openDecls := s₁.openDecls.sdiff s₂.openDecls
   activeScopes := s₁.activeScopes \ s₂.activeScopes
   userOpts := s₁.userOpts \ s₂.userOpts
   vars := s₁.vars.sdiff s₂.vars
