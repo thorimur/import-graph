@@ -36,9 +36,9 @@ to be easy to act on with metaprogramming automation. In this sense it is not tr
 /- Note: some declarations are marked `private` despite already living in private sections. These
 should stay private or be carefully considered even if the API becomes public. -/
 
-open ImportGraph Lean Meta Elab Command
-
 public meta section
+
+open ImportGraph Lean Meta Elab Command
 
 namespace ImportGraph.Splice
 
@@ -55,6 +55,10 @@ def Lean.Elab.Command.Scope.capture (s : Scope) (activeScopes : NameSet) : Scope
     userOpts := s.opts.toUserOptions
     vars := s.toVars
   }
+
+
+
+
 
 /-- Sets the current scope to the scope given in `ScopeCapsule`, ignoring the current scope
 entirely. -/
@@ -380,6 +384,93 @@ def reifyScope : CommandElabM (TSyntax ``scopeStx) := do
 
     -- We also could account for `open (scoped) ... in variable` but it would have to be ad-hoc.
 
+/-- Runs `x` and also returns the messages it logged. If `keepNewMessages := true`, keeps the messages produced by `x` in the monad's message log. -/
+def withNewMessages (x : CommandElabM α) (keepNewMessages := true)
+    : CommandElabM (α × MessageLog) := do
+  let saved ← modifyGet fun s => (s.messages, { s with messages := {} })
+  try
+    let a ← x
+    return (a, (← get).messages)
+  finally
+    if keepNewMessages then
+      modify fun s => { s with messages := saved ++ s.messages }
+    else
+      modify fun s => { s with messages := saved }
+
+/-
+    | .explicit id declName =>
+      `(reifiedOpenDecl| ($(mkIdent id) → @$(mkIdent declName)))
+    | .simple ns except =>
+      if except.isEmpty then `(reifiedOpenDecl| @$(mkIdent ns)) else
+        let except := except.toArray.map mkIdent
+        `(reifiedOpenDecl| (@$(mkIdent ns) hiding $except*))
+-/
+
+def toOpenDeclStx : TSyntax ``reifiedOpenDecl → CommandElabM (TSyntax ``Parser.Command.openDecl)
+  | `(reifiedOpenDecl| @$id:ident) => `(Parser.Command.openDecl| $id:ident)
+  | `(reifiedOpenDecl| ($id:ident → @$declName:ident)) => throwUnsupportedSyntax -- TODO
+  | `(reifiedOpenDecl| (@$id:ident hiding $decl*)) =>
+    `(Parser.Command.openDecl| $id:ident hiding $decl*)
+  | _ => throwUnsupportedSyntax
+
+def toRawOpenDecl : TSyntax ``reifiedOpenDecl → CommandElabM OpenDecl
+  | `(reifiedOpenDecl| @$id:ident) => return .simple id.getId []
+  | `(reifiedOpenDecl| ($id:ident → @$declName:ident)) => throwUnsupportedSyntax -- TODO
+  | `(reifiedOpenDecl| (@$id:ident hiding $except*)) =>
+    return .simple id.getId (except.map (·.getId)).toList
+  | _ => throwUnsupportedSyntax
+
+def Lean.MessageLog.isEmpty (log : MessageLog) : Bool :=
+  log.reported.isEmpty && log.unreported.isEmpty
+
+open Scope
+
+structure UnreifyOpenResult where
+  newOpenCmds : Array (TSyntax ``Parser.Command.open)
+  unintendedNewOpens : Array (TSyntax ``reifiedOpenDecl × List OpenDecl)
+  failedOpens : Array (TSyntax ``reifiedOpenDecl × MessageData)
+
+/-- Unreify the reified `open` syntax. This is both effectful in the sense that it actually opens the scopes it successfully opens, and returns (unthrown and unlogged) errors and messages. -/
+def unreifyOpens (reifiedOpen : TSyntax ``reifiedOpenStx) : CommandElabM UnreifyOpenResult := do
+  let `(reifiedOpenStx| open $decls:reifiedOpenDecl*) := reifiedOpen | throwUnsupportedSyntax
+  let mut failedOpens := #[]
+  let mut newOpenCmds := #[]
+  let mut newOpens : Array (TSyntax ``reifiedOpenDecl × List OpenDecl) := #[]
+  let mut intendedOpens := #[]
+  let startingOpens ← getOpenDecls
+  for decl in decls do
+    let s ← get
+    let intendedOpen ← toRawOpenDecl decl
+    -- does not require the `open` to succeed:
+    intendedOpens := intendedOpens.push (decl, intendedOpen)
+    if (← getOpenDecls).contains intendedOpen then
+      continue
+    let declStx ← toOpenDeclStx decl
+    let (openDecls, msgs) ← do
+      try
+        withNewMessages <| elabOpenDecl declStx
+      catch ex =>
+        failedOpens := failedOpens.push (decl, ex.toMessageData)
+        set s
+        continue
+    unless msgs.isEmpty do
+      for msg in msgs.reportedPlusUnreported do
+        failedOpens := failedOpens.push (decl, msg.data)
+      set s
+      continue
+    newOpenCmds := newOpenCmds.push declStx
+    newOpens := newOpens.push (decl, openDecls)
+  -- Get the open declarations that were not intended and were not already open.
+  let unintendedNewOpens := newOpens.filterMap fun (decl, opens) =>
+    let opens := opens.filter fun o =>
+      !intendedOpens.any (o == ·.2) && !startingOpens.contains o
+    if opens.isEmpty then none else some (decl, opens)
+  return { unintendedNewOpens, failedOpens, newOpens }
+where
+  collateOpens ()
+
+def unreifyNamespace
+
 def toRawSurfaceSyntax : TSyntax ``scopeStx → CommandElabM (TSyntaxArray `command)
   | `(scopeStx| $[$sectionHeader section]?
       $[$universes]?
@@ -408,9 +499,9 @@ def toRawSurfaceSyntax : TSyntax ``scopeStx → CommandElabM (TSyntaxArray `comm
       elabCommand cmd
       cmds := cmds.push cmd
     if let some opens := opens then
-      let `(reifiedOpenStx| open $decls:reifiedOpenDecl*) := opens | throwUnsupportedSyntax
-      for decl in decls do
-        elabOpenDecl
+
+
+
 
 
     return cmds
@@ -467,3 +558,27 @@ elab_rules : command
   logWarning m!"Expected a scope specification generated by `#scope`.{h}"
 | `(#scope! new) => resetScopes
 | `(#scope! $scopeStx:scopeStx) => unreifyScope scopeStx
+
+end
+end Scope
+
+end Splice
+end ImportGraph
+end
+
+variable (x : Nat)
+open scoped Std
+
+universe u v
+
+structure OpenDeclRef where
+  openDecl : OpenDecl
+  ref? : Option Syntax -- TODO: TSyntax depending on the kind of OpenDecl?
+
+open ImportGraph Lean Elab
+#scope
+
+  universe u v
+  open @ImportGraph @Lean @ImportGraph.Lean @Lean.Elab
+  open scoped @Std
+  variable (x : Nat)
