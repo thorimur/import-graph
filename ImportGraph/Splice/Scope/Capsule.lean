@@ -87,8 +87,9 @@ def Lean.Elab.Command.Scope.toVars (scope : Scope) : Array ScopeCapsule.Var := I
       isIncluded := scope.includedVars.contains uid
       isOmitted := scope.omittedVars.contains uid }
 
-/-- An intermediate representation of a scope that may be more easily operated on than syntax. -/
-structure ScopeCapsule where
+/-- An intermediate representation of a scope's section modifiers that may be more easily operated
+on than syntax. Just the modifiers that may appear on `section`. -/
+structure SectionScopeCapsule where
   /-- `noncomputable section`. Inherited from `Scope`. -/
   isNoncomputable : Bool := false
   /-- `public section`. Inherited from `Scope`. -/
@@ -99,6 +100,9 @@ structure ScopeCapsule where
   In the future, if `Scope` uses other `attrs`, it may be reasonable to relegate this to `attrs` as
   well. -/
   isExposed : Bool := false
+
+/-- An intermediate representation of a scope that may be more easily operated on than syntax. -/
+structure ScopeCapsule extends SectionScopeCapsule where
   /-- `universe`s. Inherited from `Scope`. -/
   levelNames : List Name := []
   /-- Current `namespace`. Inherited from `Scope`. -/
@@ -184,11 +188,40 @@ scoped instance : SDiff Options := ⟨Lean.Options.sdiff⟩
 
 open ImportGraph.Splice
 
-def ScopeCapsule.inter (s₁ s₂ : ScopeCapsule) : ScopeCapsule where
+def SectionScopeCapsule.le (s₁ s₂ : SectionScopeCapsule) : Bool :=
+  s₁.isExposed ≤ s₂.isExposed
+    && s₁.isPublic ≤ s₂.isPublic
+    && s₁.isNoncomputable ≤ s₂.isNoncomputable
+    && s₁.isMeta ≤ s₂.isMeta
+
+instance : LE SectionScopeCapsule := ⟨(·.le ·)⟩
+
+def SectionScopeCapsule.union (s₁ s₂ : SectionScopeCapsule) : SectionScopeCapsule where
+  isNoncomputable := s₁.isNoncomputable || s₂.isNoncomputable
+  isPublic := s₁.isPublic || s₂.isPublic
+  isMeta := s₁.isMeta || s₂.isMeta
+  isExposed := s₁.isExposed || s₂.isExposed
+
+instance : Union SectionScopeCapsule := ⟨(·.union)⟩
+
+def SectionScopeCapsule.inter (s₁ s₂ : SectionScopeCapsule) : SectionScopeCapsule where
   isNoncomputable := s₁.isNoncomputable && s₂.isNoncomputable
   isPublic := s₁.isPublic && s₂.isPublic
   isMeta := s₁.isMeta && s₂.isMeta
   isExposed := s₁.isExposed && s₂.isExposed
+
+instance : Inter SectionScopeCapsule := ⟨(·.inter)⟩
+
+def SectionScopeCapsule.sdiff (s₁ s₂ : SectionScopeCapsule) : SectionScopeCapsule where
+  isNoncomputable := s₁.isNoncomputable \ s₂.isNoncomputable
+  isPublic := s₁.isPublic \ s₂.isPublic
+  isMeta := s₁.isMeta \ s₂.isMeta
+  isExposed := s₁.isExposed \ s₂.isExposed
+
+instance : SDiff SectionScopeCapsule := ⟨(·.sdiff)⟩
+
+def ScopeCapsule.inter (s₁ s₂ : ScopeCapsule) : ScopeCapsule where
+  toSectionScopeCapsule := s₁.toSectionScopeCapsule ∩ s₂.toSectionScopeCapsule
   -- Technically, we could try to look for the longest common sublist, but this is nontrivial.
   levelNames := s₁.levelNames.commonPrefix s₂.levelNames
   currNamespace := s₁.currNamespace ∩ s₂.currNamespace
@@ -200,10 +233,7 @@ def ScopeCapsule.inter (s₁ s₂ : ScopeCapsule) : ScopeCapsule where
 instance : Inter ScopeCapsule := ⟨(·.inter)⟩
 
 def ScopeCapsule.sdiff (s₁ s₂ : ScopeCapsule) : ScopeCapsule where
-  isNoncomputable := s₁.isNoncomputable \ s₂.isNoncomputable
-  isPublic := s₁.isPublic \ s₂.isPublic
-  isMeta := s₁.isMeta \ s₂.isMeta
-  isExposed := s₁.isExposed \ s₂.isExposed
+  toSectionScopeCapsule := s₁.toSectionScopeCapsule \ s₂.toSectionScopeCapsule
   -- Technically we could look at ordered sublists, but that's nontrivial.
   levelNames := s₁.levelNames.sdiffByPrefix s₂.levelNames
   currNamespace := s₁.currNamespace \ s₂.currNamespace

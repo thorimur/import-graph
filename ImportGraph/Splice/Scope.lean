@@ -44,21 +44,25 @@ namespace ImportGraph.Splice
 
 open ImportGraph.Splice Lean
 
+def Lean.Elab.Command.Scope.isExposed (s : Scope) : Bool :=
+  s.attrs.any fun
+    | `(Parser.Term.attrInstance| expose) => true
+    | _ => false
+
+/-- Capture a `Scope` into a `ScopeCapsule`. This additionally requires the `activeScopes`, which
+come from the `Environment`. -/
+@[inline] def Lean.Elab.Command.Scope.captureSections (s : Scope) :
+    SectionScopeCapsule :=
+  { s with isExposed := s.isExposed }
+
 /-- Capture a `Scope` into a `ScopeCapsule`. This additionally requires the `activeScopes`, which
 come from the `Environment`. -/
 def Lean.Elab.Command.Scope.capture (s : Scope) (activeScopes : NameSet) : ScopeCapsule :=
-  { s with
-    isExposed := s.attrs.any fun
-      | `(Parser.Term.attrInstance| expose) => true
-      | _ => false
+  { s.captureSections with
     activeScopes
     userOpts := s.opts.toUserOptions
     vars := s.toVars
   }
-
-
-
-
 
 /-- Sets the current scope to the scope given in `ScopeCapsule`, ignoring the current scope
 entirely. -/
@@ -434,7 +438,7 @@ structure UnreifyOpenResult where
 def unreifyOpens (reifiedOpen : TSyntax ``reifiedOpenStx) : CommandElabM UnreifyOpenResult := do
   let `(reifiedOpenStx| open $decls:reifiedOpenDecl*) := reifiedOpen | throwUnsupportedSyntax
   let mut failedOpens := #[]
-  let mut newOpenCmds := #[]
+  let mut newOpenArgs := #[]
   let mut newOpens : Array (TSyntax ``reifiedOpenDecl × List OpenDecl) := #[]
   let mut intendedOpens := #[]
   let startingOpens ← getOpenDecls
@@ -458,18 +462,209 @@ def unreifyOpens (reifiedOpen : TSyntax ``reifiedOpenStx) : CommandElabM Unreify
         failedOpens := failedOpens.push (decl, msg.data)
       set s
       continue
-    newOpenCmds := newOpenCmds.push declStx
+    newOpenArgs := newOpenArgs.push declStx
     newOpens := newOpens.push (decl, openDecls)
   -- Get the open declarations that were not intended and were not already open.
   let unintendedNewOpens := newOpens.filterMap fun (decl, opens) =>
     let opens := opens.filter fun o =>
       !intendedOpens.any (o == ·.2) && !startingOpens.contains o
     if opens.isEmpty then none else some (decl, opens)
-  return { unintendedNewOpens, failedOpens, newOpens }
-where
-  collateOpens ()
+  -- Collate consecutive `ident` open args into single `open $id:ident*` commands
+  -- TODO: should any others get this treatment?
+  let (newOpenCmds, ids) ←
+    newOpenArgs.foldlM (init := (#[], #[])) fun (cmds, ids) arg => do
+      if let `($id:ident) := arg then
+        pure (cmds, ids.push id)
+      else
+        let cmds ← if ids.isEmpty then pure cmds else
+          pure <| cmds.push <|← `(Parser.Command.open| open $ids*)
+        let cmds := cmds.push <|← `(Parser.Command.open| open $arg)
+        pure (cmds, #[])
+  let newOpenCmds ← if ids.isEmpty then pure newOpenCmds else
+    pure <| newOpenCmds.push <|← `(Parser.Command.open| open $ids*)
+  return { unintendedNewOpens, failedOpens, newOpenCmds }
 
-def unreifyNamespace
+structure UnreifyOpenScopedResult where
+  /-- We expect this to be a single `open scoped $id*` specifically. -/
+  newOpenScopedCmd : TSyntax ``Parser.Command.open
+  unintendedNewOpenScopeds : Array (Ident × NameSet)
+  failedOpenScopeds : Array (Ident × MessageData)
+
+def unreifyOpenScopeds (reifiedOpenScoped : TSyntax ``reifiedOpenScopedStx)
+    : CommandElabM UnreifyOpenScopedResult := do
+  let `(reifiedOpenScopedStx| open scoped $[@$ids:ident]*) := reifiedOpenScoped
+    | throwUnsupportedSyntax
+  let startingOpenScopes := (← getEnv).activeScopes
+  let mut newOpenScopedArgs := #[]
+  let mut failedOpenScopeds := #[]
+  let mut newOpenScopes : Array (Ident × NameSet) := #[]
+  for id in ids do
+    let currentOpenScopes := (← getEnv).activeScopes
+    if currentOpenScopes.contains id.getId then
+      continue
+    let s ← get
+    let msgs ← do
+      try
+        (·.2) <$> (withNewMessages <| elabOpenDecl <|← `(Parser.Command.openDecl| scoped $id:ident))
+      catch ex =>
+        failedOpenScopeds := failedOpenScopeds.push (id, ex.toMessageData)
+        set s
+        continue
+    unless msgs.isEmpty do
+      for msg in msgs.reportedPlusUnreported do
+        failedOpenScopeds := failedOpenScopeds.push (id, msg.data)
+      set s
+      continue
+    newOpenScopes := newOpenScopes.push (id, (← getEnv).activeScopes \ currentOpenScopes)
+    newOpenScopedArgs := newOpenScopedArgs.push id
+  let intendedOpenScopes := ids.map (·.getId)
+  -- Get the open scopes that were not intended and were not already open.
+  let unintendedNewOpenScopeds := newOpenScopes.filterMap fun (id, opens) =>
+    let opens := opens.filter fun o =>
+      !intendedOpenScopes.contains o && !startingOpenScopes.contains o
+    if opens.isEmpty then none else some (id, opens)
+  return {
+    unintendedNewOpenScopeds
+    failedOpenScopeds
+    newOpenScopedCmd := ← `(Parser.Command.open| open scoped $newOpenScopedArgs*) }
+
+/-- Displays an `OpenDecl` as it would appear after `open`, with hoverable names. -/
+def openDeclToMessageData : OpenDecl → MessageData
+  | .simple ns []     => m!"{ns}"
+  | .simple ns except => m!"{ns} hiding {except}"
+  | .explicit id decl => m!"{id} → {MessageData.ofConstName decl (fullNames := true)}"
+
+/-- Displays a `Scope` as a structure instance, omitting fields that hold their default values
+(other than `header`). Lists are shown as stored, i.e. most recent first, and names are shown
+verbatim (including macro scopes, e.g. in `varUIds`). `varDecls` is shown as the `variable` command
+that would declare its binders. -/
+instance : ToMessageData Scope where
+  toMessageData s := Id.run do
+    let mut fields : Array MessageData := #[m!"header := {repr s.header}"]
+    unless s.currNamespace.isAnonymous do
+      fields := fields.push m!"currNamespace := {s.currNamespace}"
+    unless s.openDecls.isEmpty do
+      fields := fields.push m!"openDecls := {s.openDecls.map openDeclToMessageData}"
+    unless s.levelNames.isEmpty do
+      fields := fields.push m!"levelNames := {s.levelNames}"
+    let mut opts : Array MessageData := #[]
+    for (k, v) in s.opts do
+      opts := opts.push m!"{k} := {format v}"
+    unless opts.isEmpty do
+      fields := fields.push m!"opts := {opts}"
+    unless s.varDecls.isEmpty do
+      -- Binders have no pretty printer of their own, so we print them as a `variable` command.
+      let cmd := mkNode ``Parser.Command.variable
+        #[mkAtom "variable", mkNullNode (s.varDecls.map (·.raw))]
+      fields := fields.push m!"varDecls := {cmd}"
+    unless s.varUIds.isEmpty do
+      fields := fields.push m!"varUIds := {s.varUIds}"
+    unless s.includedVars.isEmpty do
+      fields := fields.push m!"includedVars := {s.includedVars}"
+    unless s.omittedVars.isEmpty do
+      fields := fields.push m!"omittedVars := {s.omittedVars}"
+    if s.isNoncomputable then fields := fields.push m!"isNoncomputable := true"
+    if s.isPublic then fields := fields.push m!"isPublic := true"
+    if s.isMeta then fields := fields.push m!"isMeta := true"
+    unless s.attrs.isEmpty do
+      fields := fields.push m!"attrs := {s.attrs}"
+    return .bracket "{ " (.joinSep fields.toList (m!"," ++ Format.line)) " }"
+
+elab "#show_scopes" : command => do
+  logInfo m!"{← getScopes}"
+
+namespace F.A
+
+section A
+
+#show_scopes
+
+
+inductive SectionStackElement where
+| section (n : Name)
+| namespace (n : Name)
+
+def SectionStackElement.toEndCommand [Monad m] [MonadQuotation m]
+    (s : SectionStackElement) (canonical := false) : m Command :=
+  match s with
+  | .section .anonymous => `(command| end)
+  | .section n | .namespace n => do `(command| end $(← mkIdentFromRef n canonical))
+
+def SectionStackElement.toCommand [Monad m] [MonadQuotation m]
+    (s : SectionStackElement) (canonical := false) : m Command :=
+  match s with
+  | .section .anonymous => `(command| section)
+  | .section n => do `(command| section $(← mkIdentFromRef n canonical))
+  | .namespace n => do `(command| namespace $(← mkIdentFromRef n canonical))
+
+def currentScopeIsSection? : List Scope → Option Bool
+  | [] | [_] => none
+  | a :: b :: _ => a.currNamespace == b.currNamespace
+
+def currentScopeIsAnonymousSection? : List Scope → Option Bool
+  | [] | [_] => none
+  | { header .. } :: _ => header.isEmpty
+
+/-- Just the atomic current scope, not accounting for multicomponent namespaces or sections. -/
+def SectionStackElement.atomicOfScopes? (scopes : List Scope) : Option SectionStackElement := do
+  let scope ← scopes.head?
+  let isSection ← currentScopeIsSection? scopes
+  let n := .mkSimple scope.header
+  return if isSection then .section n  else .namespace n
+
+@[expose] def SectionStack := Array SectionStackElement
+@[expose] def RevSectionStack := Array SectionStackElement
+
+nonrec def SectionStack.pushNext (stack : SectionStack) (s : SectionStackElement) : SectionStack :=
+  Id.run do
+  let some back := stack.back? | #[s]
+  match back, s with
+  | .section .anonymous, s
+  | s, .section .anonymous
+  | .section _, .namespace _
+  | .namespace _, .section _ => stack.push s
+  | .section n₁, .section n₂ => stack.pop.push <| .section (n₁ ++ n₂)
+  | .namespace n₁, .namespace n₂ => stack.pop.push <| .namespace (n₁ ++ n₂)
+
+nonrec def RevSectionStack.pushPrior (stack : RevSectionStack)
+    (s : SectionStackElement) : RevSectionStack :=
+  Id.run do
+  let some back := stack.back? | #[s]
+  match back, s with
+  | .section .anonymous, s
+  | s, .section .anonymous
+  | .section _, .namespace _
+  | .namespace _, .section _ => stack.push s
+  | .section n₁, .section n₂ => stack.pop.push <| .section (n₂ ++ n₁)
+  | .namespace n₁, .namespace n₂ => stack.pop.push <| .namespace (n₂ ++ n₁)
+
+def RevSectionStack.toEndCommands (s : RevSectionStack) [Monad m] [MonadQuotation m]
+    : m (Array Command) := s.mapM (·.toEndCommand)
+
+def revSectionStackWhile (p : Scope → Bool) (scopes : List Scope)
+    : Option RevSectionStack × Scope × List Scope := Id.run do
+  let mut revStack : RevSectionStack := #[]
+  let mut scopes := scopes
+  while let scope :: rest := scopes do
+    if !(p scope) then
+      return (some revStack, scope, rest)
+    let some el := SectionStackElement.atomicOfScopes? scopes
+      | return (none, scope, rest)
+    revStack := revStack.pushPrior el
+    scopes := rest
+  return (some revStack, default, [])
+
+def endAndEnterNsCmds (ns : Name) (scopes : List Scope) [Monad m] [MonadQuotation m]
+    [MonadError m] : m (Array Command × Option Command) := do
+  let nsPrefix := (scopes.head?.map (·.currNamespace) |>.getD .anonymous) ∩ ns
+  let nsSuffix := ns.replacePrefix nsPrefix .anonymous
+  let (revStack?, scope, _) := revSectionStackWhile (·.currNamespace == nsPrefix) scopes
+  let some revStack := revStack?
+    | throwError m!"Current scope is not endable, but has a namespace `{scope.currNamespace}`\
+      different from the shared prefix `{nsPrefix}`."
+  let nsCmd? ← if nsSuffix.isAnonymous then pure none else
+    SectionStackElement.namespace nsSuffix |>.toCommand
+  return (← revStack.toEndCommands, nsCmd?)
 
 def toRawSurfaceSyntax : TSyntax ``scopeStx → CommandElabM (TSyntaxArray `command)
   | `(scopeStx| $[$sectionHeader section]?
@@ -482,23 +677,45 @@ def toRawSurfaceSyntax : TSyntax ``scopeStx → CommandElabM (TSyntaxArray `comm
     let s ← get
     resetScopes
     let mut cmds := #[]
-    if let some header := sectionHeader then
-      let cmd ← `(command| $header:sectionHeader section)
-      elabCommand cmd
-      cmds := cmds.push cmd
+    -- Must be first: pops scopes
+    if let some namespaceStx := namespaceStx then
+      let `(command| namespace $ns) := namespaceStx | throwUnsupportedSyntax
+      unless ns.getId.isAnonymous do
+        -- Hypothetically we could also end until scopes, universes, vars are correct.
+        -- Also hypothetically we could modify the declarations...
+        let (ends, ns?) ← endAndEnterNsCmds ns.getId.eraseMacroScopes (← getScopes)
+        ends.forM elabCommand
+        cmds := cmds ++ ends
+        if let some ns := ns? then
+          elabCommand ns
+          cmds := cmds.push ns
     if let some us := universes then
-      let cmd ← `(command| $us:universe)
-      elabCommand cmd
-      cmds := cmds.push cmd
-    if let some ns := namespaceStx then
-      let cmd ← `(command| $ns:namespace)
-      elabCommand cmd
-      cmds := cmds.push cmd
-    if let some us := universes then
-      let cmd ← `(command| $us:universe)
+      let `(command| universe $us) := us | throwUnsupportedSyntax
+      let newUniverses := sorry /- what did I set up for sdiffing universes again? -/
+      let cmd ← `(command| universe $newUniverses)
       elabCommand cmd
       cmds := cmds.push cmd
     if let some opens := opens then
+      let result ← unreifyOpens opens
+      -- TODO: log result info
+    let mut sectionMods : SectionScopeCapsule := {}
+      if let some sectionHeader := sectionHeader then
+        -- TODO: abstract out
+        match sectionHeader with
+        | `(Parser.Command.sectionHeader|
+            $[@[expose%$isExposed?]]?
+            $[public%$isPublic?]?
+            $[noncomputable%$isNoncomputable?]?
+            $[meta%$isMeta?]?) =>
+          sectionMods := {
+            isExposed := isExposed?.isSome
+            isPublic := isPublic?.isSome
+            isNoncomputable := isNoncomputable?.isSome
+            isMeta := isMeta?.isSome
+          }
+        | _ => throwUnsupportedSyntax
+    let currentSectionMods := (← getScope).captureSections
+    -- `sectionMods \ currentSectionMods` is to be elaborated and `currentSectionMods \ sectionMods` is to be reported. This is a general pattern
 
 
 
