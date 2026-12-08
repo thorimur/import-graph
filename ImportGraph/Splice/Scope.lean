@@ -666,7 +666,7 @@ def endAndEnterNsCmds (ns : Name) (scopes : List Scope) [Monad m] [MonadQuotatio
     SectionStackElement.namespace nsSuffix |>.toCommand
   return (← revStack.toEndCommands, nsCmd?)
 
-def toRawSurfaceSyntax : TSyntax ``scopeStx → CommandElabM (TSyntaxArray `command)
+def toEntranceRawSurfaceSyntax : TSyntax ``scopeStx → CommandElabM (TSyntaxArray `command)
   | `(scopeStx| $[$sectionHeader section]?
       $[$universes]?
       $[$namespaceStx]?
@@ -690,9 +690,12 @@ def toRawSurfaceSyntax : TSyntax ``scopeStx → CommandElabM (TSyntaxArray `comm
           elabCommand ns
           cmds := cmds.push ns
     if let some us := universes then
-      let `(command| universe $us) := us | throwUnsupportedSyntax
-      let newUniverses := sorry /- what did I set up for sdiffing universes again? -/
-      let cmd ← `(command| universe $newUniverses)
+      let `(command| universe $us*) := us | throwUnsupportedSyntax
+      let currentUniverses := (← getScope).levelNames
+      -- TODO: fix + report
+      let newUniversesAnyOrder := us.map (·.getId) |>.filter (!currentUniverses.contains ·)
+        |>.map mkIdent
+      let cmd ← `(command| universe $newUniversesAnyOrder*)
       elabCommand cmd
       cmds := cmds.push cmd
     if let some opens := opens then
@@ -716,8 +719,22 @@ def toRawSurfaceSyntax : TSyntax ``scopeStx → CommandElabM (TSyntaxArray `comm
         | _ => throwUnsupportedSyntax
     let currentSectionMods := (← getScope).captureSections
     -- `sectionMods \ currentSectionMods` is to be elaborated and `currentSectionMods \ sectionMods` is to be reported. This is a general pattern
-
-
+    let newSectionMods := sectionMods \ currentSectionMods
+    if newSectionMods.isExposed || newSectionMods.isMeta || newSectionMods.isNoncomputable ||
+        newSectionMods.isPublic then
+      let isExposed? := if newSectionMods.isExposed then some Syntax.missing else none
+      let isPublic? := if newSectionMods.isPublic then some Syntax.missing else none
+      let isNoncomputable? := if newSectionMods.isNoncomputable then some Syntax.missing else none
+      let isMeta? := if newSectionMods.isMeta then some Syntax.missing else none
+      let newCmd ←
+        -- TODO: abstract out
+        `(command|
+            $[@[expose%$isExposed?]]?
+            $[public%$isPublic?]?
+            $[noncomputable%$isNoncomputable?]?
+            $[meta%$isMeta?]? section)
+      elabCommand newCmd
+      cmds := cmds.push newCmd
 
 
 
