@@ -44,6 +44,8 @@ namespace ImportGraph.Splice
 
 open ImportGraph.Splice Lean
 
+/- ## `Scope` ↦ `ScopeCapsule` -/
+
 def Lean.Elab.Command.Scope.isExposed (s : Scope) : Bool :=
   s.attrs.any fun
     | `(Parser.Term.attrInstance| expose) => true
@@ -64,11 +66,17 @@ def Lean.Elab.Command.Scope.capture (s : Scope) (activeScopes : NameSet) : Scope
     vars := s.toVars
   }
 
-/-- Sets the current scope to the scope given in `ScopeCapsule`, ignoring the current scope
-entirely. -/
-def ScopeCapsule.restore (capsule : ScopeCapsule)
-    (resetScopedTo : ScopedEnvExtension.ResetTo := .initialState) : CommandElabM Unit := do
-  resetScopes resetScopedTo
+/-! ## `ScopeCapsule` ↦ reified scope syntax -/
+
+
+
+-- TODO: ehhh...
+-- /-- Sets the current scope to the scope given in `ScopeCapsule`, ignoring the current scope
+-- entirely. -/
+-- def ScopeCapsule.restore (capsule : ScopeCapsule)
+--     (resetScopedTo : ScopedEnvExtension.ResetTo := .initialState) : CommandElabM Unit := do
+--   resetScopes resetScopedTo
+
 
 
 namespace Scope

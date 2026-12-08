@@ -6,11 +6,11 @@ Authors: Thomas R. Murrills
 module
 
 public import Lean.Data.OpenDecl
+public import Lean.Elab.Command
 public import Lean.Environment
 
 import Lean.Parser.Extension
 import ImportGraph.Lean.Name
-public import Lean.Elab.Command
 
 open Lean
 
