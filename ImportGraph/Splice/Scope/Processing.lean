@@ -105,7 +105,8 @@ def resetScopedEnvExtensions {m : Type → Type} [Monad m] [MonadEnv m]
     modifyEnv fun env => ext.ext.setState env init
 
 /-- Creates a base scope with the same header (usually `""`) and options as the base scope.
-(Discards other fields of the base scope.) -/
+(Discards other fields of the base scope.) Note that the options of the base scope may be polluted,
+but avoiding this seems prohibitively complex. -/
 def mkFreshBaseScope (scopes : List Scope) : Scope := Id.run do
   let some { header, opts .. } := scopes.getLast? | pure { header := "", opts := {} }
   { header, opts }
