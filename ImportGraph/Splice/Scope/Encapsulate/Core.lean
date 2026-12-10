@@ -1,0 +1,29 @@
+module
+
+import ImportGraph.Splice.Scope.Capsule.Core
+import ImportGraph.Splice.Scope.Encapsulate.Section
+import ImportGraph.Splice.Scope.Encapsulate.Var
+
+open Lean Elab Command
+
+namespace ImportGraph.Splice
+
+open ImportGraph.Splice
+
+-- TODO: find other options (max memory?) and make this extensible?
+/-- Gets the current options after erasing the options set by Lean itself, including `Elab.async`
+(only) if it has not been changed by the user from the default of `true`. Note that this includes
+the options set in the lakefile.
+
+The result should be the same in both the language server and `lake build`. -/
+def Lean.Options.toUserOptions (opts : Options) : Options :=
+  let opts := opts.erase `internal.cmdlineSnapshots |>.erase `Elab.inServer
+  if opts.get? `Elab.async matches some true then opts.erase `Elab.async else opts
+
+/-- Capture a `Scope` into a `ScopeCapsule`. This additionally requires the `activeScopes`, which
+come from the `Environment`. -/
+def Lean.Elab.Command.Scope.capture (s : Scope) (activeScopes : NameSet) : ScopeCapsule where
+  toSection := s.captureSections
+  activeScopes
+  userOpts := s.opts.toUserOptions
+  vars := s.toVars

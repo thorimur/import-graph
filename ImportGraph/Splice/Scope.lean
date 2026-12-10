@@ -8,7 +8,6 @@ module
 public meta import ImportGraph.Lean.Syntax
 public meta import ImportGraph.Lean.Name
 public meta import ImportGraph.Splice.Scope.Processing
-public meta import ImportGraph.Splice.Scope.Capsule
 public meta import Lean.Elab.BuiltinCommand
 public import ImportGraph.Splice.Scope.Parser
 public meta import Lean.Meta.Tactic.TryThis
@@ -51,20 +50,6 @@ def Lean.Elab.Command.Scope.isExposed (s : Scope) : Bool :=
     | `(Parser.Term.attrInstance| expose) => true
     | _ => false
 
-/-- Capture a `Scope` into a `ScopeCapsule`. This additionally requires the `activeScopes`, which
-come from the `Environment`. -/
-@[inline] def Lean.Elab.Command.Scope.captureSections (s : Scope) :
-    SectionScopeCapsule :=
-  { s with isExposed := s.isExposed }
-
-/-- Capture a `Scope` into a `ScopeCapsule`. This additionally requires the `activeScopes`, which
-come from the `Environment`. -/
-def Lean.Elab.Command.Scope.capture (s : Scope) (activeScopes : NameSet) : ScopeCapsule :=
-  { s.captureSections with
-    activeScopes
-    userOpts := s.opts.toUserOptions
-    vars := s.toVars
-  }
 
 /-! ## `ScopeCapsule` ↦ reified scope syntax -/
 

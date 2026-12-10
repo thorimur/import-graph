@@ -55,16 +55,6 @@ def Lean.Environment.extraActiveScopes
     (currNamespace : Name) (openDecls : List OpenDecl) (env : Environment) : NameSet := Id.run do
   return env.activeScopes \ Scope.impliedActiveScopes currNamespace openDecls
 
--- TODO: find other options (max memory?) and make this extensible?
-/-- Gets the current options after erasing the options set by Lean itself, including `Elab.async`
-(only) if it has not been changed by the user from the default of `true`. Note that this includes
-the options set in the lakefile.
-
-The result should be the same in both the language server and `lake build`. -/
-def Lean.Options.toUserOptions (opts : Options) : Options :=
-  let opts := opts.erase `internal.cmdlineSnapshots |>.erase `Elab.inServer
-  if opts.get? `Elab.async matches some true then opts.erase `Elab.async else opts
-
 section reset
 
 /-- Pops all but the base scope from the `stateStack`. Note that the base scope may still be
