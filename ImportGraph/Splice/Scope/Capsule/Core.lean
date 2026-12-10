@@ -7,6 +7,7 @@ module
 
 public import ImportGraph.Lean.Name
 public import Lean.Elab.Declaration
+public import ImportGraph.Splice.Scope.Capsule.Section
 
 /-!
 # `ScopeCapsule`
@@ -21,8 +22,8 @@ public section
 
 namespace ImportGraph.Splice
 
-/-- A combination of the expanded `varDecl` and its `include`d/`omit`ted status, so that we can
-more easily associate declarations with their statuses. -/
+/-- A single section variable, including a breakdown of its source syntax and its `include`d/
+`omit`ted status, so that we can more easily associate declarations with their statuses. -/
 structure ScopeCapsule.Var where
   /-- The `variable` binder this came from, which may declare more than just this variable (e.g.
   `{a b c : Nat}`). -/
@@ -87,22 +88,8 @@ def Lean.Elab.Command.Scope.toVars (scope : Scope) : Array ScopeCapsule.Var := I
       isIncluded := scope.includedVars.contains uid
       isOmitted := scope.omittedVars.contains uid }
 
-/-- An intermediate representation of a scope's section modifiers that may be more easily operated
-on than syntax. Just the modifiers that may appear on `section`. -/
-structure SectionScopeCapsule where
-  /-- `noncomputable section`. Inherited from `Scope`. -/
-  isNoncomputable : Bool := false
-  /-- `public section`. Inherited from `Scope`. -/
-  isPublic : Bool := false
-  /-- `meta section`. Inherited from `Scope`. -/
-  isMeta : Bool := false
-  /-- `@[expose] section`. Not inherited from `Scope`; `Scope` records this in `attrs`.
-  In the future, if `Scope` uses other `attrs`, it may be reasonable to relegate this to `attrs` as
-  well. -/
-  isExposed : Bool := false
-
 /-- An intermediate representation of a scope that may be more easily operated on than syntax. -/
-structure ScopeCapsule extends SectionScopeCapsule where
+structure ScopeCapsule extends ScopeCapsule.Section where
   /-- `universe`s. Inherited from `Scope`. -/
   levelNames : List Name := []
   /-- Current `namespace`. Inherited from `Scope`. -/
@@ -188,40 +175,32 @@ scoped instance : SDiff Options := ⟨Lean.Options.sdiff⟩
 
 open ImportGraph.Splice
 
-def SectionScopeCapsule.le (s₁ s₂ : SectionScopeCapsule) : Bool :=
-  s₁.isExposed ≤ s₂.isExposed
-    && s₁.isPublic ≤ s₂.isPublic
-    && s₁.isNoncomputable ≤ s₂.isNoncomputable
-    && s₁.isMeta ≤ s₂.isMeta
-
-instance : LE SectionScopeCapsule := ⟨(·.le ·)⟩
-
-def SectionScopeCapsule.union (s₁ s₂ : SectionScopeCapsule) : SectionScopeCapsule where
+def ScopeCapsule.Section.union (s₁ s₂ : ScopeCapsule.Section) : ScopeCapsule.Section where
   isNoncomputable := s₁.isNoncomputable || s₂.isNoncomputable
   isPublic := s₁.isPublic || s₂.isPublic
   isMeta := s₁.isMeta || s₂.isMeta
   isExposed := s₁.isExposed || s₂.isExposed
 
-instance : Union SectionScopeCapsule := ⟨(·.union)⟩
+instance : Union ScopeCapsule.Section := ⟨(·.union)⟩
 
-def SectionScopeCapsule.inter (s₁ s₂ : SectionScopeCapsule) : SectionScopeCapsule where
+def ScopeCapsule.Section.inter (s₁ s₂ : ScopeCapsule.Section) : ScopeCapsule.Section where
   isNoncomputable := s₁.isNoncomputable && s₂.isNoncomputable
   isPublic := s₁.isPublic && s₂.isPublic
   isMeta := s₁.isMeta && s₂.isMeta
   isExposed := s₁.isExposed && s₂.isExposed
 
-instance : Inter SectionScopeCapsule := ⟨(·.inter)⟩
+instance : Inter ScopeCapsule.Section := ⟨(·.inter)⟩
 
-def SectionScopeCapsule.sdiff (s₁ s₂ : SectionScopeCapsule) : SectionScopeCapsule where
+def ScopeCapsule.Section.sdiff (s₁ s₂ : ScopeCapsule.Section) : ScopeCapsule.Section where
   isNoncomputable := s₁.isNoncomputable \ s₂.isNoncomputable
   isPublic := s₁.isPublic \ s₂.isPublic
   isMeta := s₁.isMeta \ s₂.isMeta
   isExposed := s₁.isExposed \ s₂.isExposed
 
-instance : SDiff SectionScopeCapsule := ⟨(·.sdiff)⟩
+instance : SDiff ScopeCapsule.Section := ⟨(·.sdiff)⟩
 
 def ScopeCapsule.inter (s₁ s₂ : ScopeCapsule) : ScopeCapsule where
-  toSectionScopeCapsule := s₁.toSectionScopeCapsule ∩ s₂.toSectionScopeCapsule
+  toSection := s₁.toSection ∩ s₂.toSection
   -- Technically, we could try to look for the longest common sublist, but this is nontrivial.
   levelNames := s₁.levelNames.commonPrefix s₂.levelNames
   currNamespace := s₁.currNamespace ∩ s₂.currNamespace
@@ -233,7 +212,7 @@ def ScopeCapsule.inter (s₁ s₂ : ScopeCapsule) : ScopeCapsule where
 instance : Inter ScopeCapsule := ⟨(·.inter)⟩
 
 def ScopeCapsule.sdiff (s₁ s₂ : ScopeCapsule) : ScopeCapsule where
-  toSectionScopeCapsule := s₁.toSectionScopeCapsule \ s₂.toSectionScopeCapsule
+  toSection := s₁.toSection \ s₂.toSection
   -- Technically we could look at ordered sublists, but that's nontrivial.
   levelNames := s₁.levelNames.sdiffByPrefix s₂.levelNames
   currNamespace := s₁.currNamespace \ s₂.currNamespace
