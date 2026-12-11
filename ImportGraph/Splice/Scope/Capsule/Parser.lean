@@ -65,12 +65,17 @@ syntax reifiedOpenScopedStx := withPosition("open " "scoped"
 
 end openDecls
 
+/-- Includes variables by index rather than syntax to avoid ambiguity. -/
+syntax reifiedIncludeStx := "include" (ppSpace colGt num)+
+/-- Omits variables by index rather than syntax to avoid ambiguity. -/
+syntax reifiedOmitStx := "omit" (ppSpace colGt num)+
+
 -- Parser of convenience, since we handle these together.
 -- TODO: technically this may be influenced by open scopes.
 -- It needs to incorporate that in the parser.
 syntax reifiedVariableStx := Parser.Command.variable
-  (ppLine Parser.Command.include)?
-  (ppLine Parser.Command.omit)?
+  (ppLine reifiedIncludeStx)?
+  (ppLine reifiedOmitStx)?
 
 section setOptions
 

@@ -51,6 +51,14 @@ def Syntax.unsetLeading (stx : Syntax) : Syntax :=
     | .original _ pos trailing endPos => .original "".toRawSubstring pos trailing endPos
     | info => info
 
+/-- Clear the `leading` whitespace of the given syntax if the head `SourceInfo` is `.original`, and
+otherwise leave it unchanged. See `TSyntax.unsetTrailing` for removing trailing whitespace. -/
+@[inline] def TSyntax.unsetLeading {k} (stx : TSyntax k) : TSyntax k :=
+  ⟨stx.raw.unsetLeading⟩
+
+@[inline] def TSyntax.unsetTrailing {k} (stx : TSyntax k) : TSyntax k :=
+  ⟨stx.raw.unsetTrailing⟩
+
 /-- Get the start position of the leading whitespace of `.original` `SourceInfo`, or `none` if it
 is not `.original`. -/
 def SourceInfo.getOriginalLeadingPos? : SourceInfo → Option String.Pos.Raw
