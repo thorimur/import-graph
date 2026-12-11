@@ -80,6 +80,8 @@ If `canonicalOnly := false` (the default), also returns `none` on non-canonical 
     Option String.Pos.Raw :=
   stx.getHeadInfo.getLeadingPos? canonicalOnly
 
+section option
+
 /--
 Converts a `DataValue` that may appear as the value of some `set_option` to appropriate `Syntax`.
 This only returns `some _` on user-writable `set_option` `DataValue`s (`.ofBool`, `.ofNat`,
@@ -93,7 +95,7 @@ def Parser.Command.optionValue :=
 but this is not a `leading_parser`, and creates no corresponding syntax node. Instead, syntax
 quotations constructing a `set_option` expect a ``TSyntax [`str, `num]``.
 -/
-def DataValue.toSetOptionValueSyntaxFrom? (ref : Syntax) (val : DataValue) (canonical := false)
+def DataValue.toOptionValueSyntaxFrom? (ref : Syntax) (val : DataValue) (canonical := false)
     : Option (TSyntax ``Parser.Command.optionValue) :=
   match val with
   | .ofNat n      => some ⟨Syntax.mkNumLit (toString n) (info := .fromRef ref canonical)⟩
@@ -101,12 +103,23 @@ def DataValue.toSetOptionValueSyntaxFrom? (ref : Syntax) (val : DataValue) (cano
   | .ofString str => some ⟨Syntax.mkStrLit str (info := .fromRef ref canonical)⟩
   | _ => none
 
-@[inherit_doc DataValue.toSetOptionValueSyntaxFrom?]
-def DataValue.toSetOptionValueSyntax? (val : DataValue)
+@[inherit_doc DataValue.toOptionValueSyntaxFrom?]
+def DataValue.toOptionValueSyntax? (val : DataValue)
     : Option (TSyntax ``Parser.Command.optionValue) :=
-  val.toSetOptionValueSyntaxFrom? .missing
+  val.toOptionValueSyntaxFrom? .missing
+
+/-- Converts the syntax of a value from a `set_option` to a `DataValue`. -/
+def DataValue.ofOptionValueSyntax? (val : TSyntax ``Parser.Command.optionValue)
+    : Option DataValue :=
+  if let some s := val.raw.isStrLit? then some (.ofString s)
+  else if let some n := val.raw.isNatLit? then some (.ofNat n)
+  else if let .atom _ "true" := val.raw then some (.ofBool true)
+  else if let .atom _ "false" := val.raw then some (.ofBool false)
+  else none
 
 instance : Coe (TSyntax [`str, `num]) (TSyntax ``Parser.Command.optionValue) := ⟨(⟨·.raw⟩)⟩
 instance : Coe (TSyntax ``Parser.Command.optionValue) (TSyntax [`str, `num]) := ⟨(⟨·.raw⟩)⟩
+
+end option
 
 end Lean

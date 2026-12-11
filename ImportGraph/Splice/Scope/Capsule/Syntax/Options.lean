@@ -18,6 +18,14 @@ def Lean.Options.toSyntax? {m} [Monad m] [MonadQuotation m] (opts : Options) :
     m (Option (TSyntax ``reifiedSetOptionsStx)) := do
   let mut kvs := #[]
   for (key, val) in opts do
-    let some val := val.toSetOptionValueSyntax? | continue
+    let some val := val.toOptionValueSyntax? | continue
     kvs := kvs.push <|← `(reifiedOptionKeyValue| $(mkIdent key) $val)
   if kvs.isEmpty then pure none else some <$> `(reifiedSetOptionsStx| set_options $kvs,*)
+
+/-- Reads `Options` from reified `set_options ...` syntax. -/
+def Lean.Options.ofSyntax? : TSyntax ``reifiedSetOptionsStx → Option Options
+  | `(reifiedSetOptionsStx| set_options $keyVals:reifiedOptionKeyValue,*) =>
+    keyVals.getElems.foldlM (init := {}) fun opts keyVal => do
+      let `(reifiedOptionKeyValue| $id $val) := keyVal | none
+      return opts.insert id.getId.eraseMacroScopes (← DataValue.ofOptionValueSyntax? val)
+  | _ => none
