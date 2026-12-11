@@ -30,8 +30,9 @@ def Lean.Options.toUserOptions (opts : Options) : Options :=
 
 /-- Capture a `Scope` into a `ScopeCapsule`. This additionally requires the `activeScopes`, which
 come from the `Environment`. -/
-def Lean.Elab.Command.Scope.capture (s : Scope) (activeScopes : NameSet) : ScopeCapsule where
-  toSection := s.captureSections
-  activeScopes
-  userOpts := s.opts.toUserOptions
-  vars := s.toVars
+def Lean.Elab.Command.Scope.capture (s : Scope) (activeScopes : NameSet) : ScopeCapsule :=
+  { s with
+    toSection := s.captureSections
+    activeScopes
+    userOpts := s.opts.toUserOptions
+    vars := s.toVars }
