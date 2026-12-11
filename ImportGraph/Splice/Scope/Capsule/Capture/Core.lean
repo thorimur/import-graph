@@ -1,8 +1,8 @@
 module
 
-import ImportGraph.Splice.Scope.Capsule.Core
-import ImportGraph.Splice.Scope.Encapsulate.Section
-import ImportGraph.Splice.Scope.Encapsulate.Var
+import ImportGraph.Splice.Scope.Capsule.Basic.Core
+import ImportGraph.Splice.Scope.Capsule.Capture.Section
+import ImportGraph.Splice.Scope.Capsule.Capture.Var
 
 open Lean Elab Command
 
@@ -10,6 +10,7 @@ namespace ImportGraph.Splice
 
 open ImportGraph.Splice
 
+-- TODO: move somewhere more scope-related? Modify?
 -- TODO: find other options (max memory?) and make this extensible?
 /-- Gets the current options after erasing the options set by Lean itself, including `Elab.async`
 (only) if it has not been changed by the user from the default of `true`. Note that this includes

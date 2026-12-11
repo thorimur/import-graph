@@ -55,6 +55,13 @@ def Lean.Environment.extraActiveScopes
     (currNamespace : Name) (openDecls : List OpenDecl) (env : Environment) : NameSet := Id.run do
   return env.activeScopes \ Scope.impliedActiveScopes currNamespace openDecls
 
+/-- Activates scopes associated with an `OpenDecl` as `open` would when creating that `OpenDecl`. -/
+def Lean.OpenDecl.activate {m : Type → Type}
+    [Monad m] [MonadEnv m] [MonadLiftT (ST IO.RealWorld) m] :
+    OpenDecl → m Unit
+  | .simple ns _  => activateScoped ns
+  | .explicit _ _ => pure () -- `open` never activates scopes when creating these
+
 section reset
 
 /-- Pops all but the base scope from the `stateStack`. Note that the base scope may still be

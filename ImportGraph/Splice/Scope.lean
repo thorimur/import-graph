@@ -7,7 +7,7 @@ module
 
 public meta import ImportGraph.Lean.Syntax
 public meta import ImportGraph.Lean.Name
-public meta import ImportGraph.Splice.Scope.Processing
+public meta import ImportGraph.Splice.Scope.Modify
 public meta import Lean.Elab.BuiltinCommand
 public import ImportGraph.Splice.Scope.Parser
 public meta import Lean.Meta.Tactic.TryThis
@@ -34,6 +34,28 @@ to be easy to act on with metaprogramming automation. In this sense it is not tr
 
 /- Note: some declarations are marked `private` despite already living in private sections. These
 should stay private or be carefully considered even if the API becomes public. -/
+
+
+/-!
+Here's the stuff we need:
+
+`Scope` ↦ `ScopeCapsule` ↔ ScopeCapsule.Syntax
+
+`ScopeCapsule` (and `List Scope`?) → `Syntax`
+
+Things we want to do using a given ScopeCapsule:
+- interaction with scope state:
+  - immediately set the scope to provide it
+    - revert to a starting scope state afterward?
+  - immediately merge with the scope?
+- interaction with syntax:
+  - produce syntax such that elaborating that syntax changes the scope state to one which has a scope capsule that relates in some way to our given scope capsule
+  - produce syntax which reverts to a previous scope (same task?)
+  - report discrepancies on reified scope capsule?
+
+
+
+-/
 
 public meta section
 
@@ -71,41 +93,22 @@ section header
 open Parser.Command
 
 
-/-- Isolates the part of a `Scope` that contains `SectionHeader` information. -/
-@[inline] def reifySectionHeader {m} [Monad m] [MonadQuotation m] :
-    Scope → m (Option (TSyntax ``sectionHeader))
-  | { isPublic, isMeta, isNoncomputable, attrs .. } => do
-    -- Currently `attrs` holds at most `expose`, but we match for future-proofing.
-    let exposeTk? := attrs.find? fun stx => match stx.raw with
-      | `(Parser.Term.attrInstance| expose) => true
-      | _ => false
-    unless exposeTk?.isSome || isPublic || isMeta || isNoncomputable do
-      return none
-    -- This is a hack to exploit antiquotations. `$[$foo%$tk]?` yields `foo` iff `tk.isSome`.
-    let r ← getRef
-    letI toDummyOptional? (b : Bool) : Option Syntax :=
-      if b then some r else none
-    let pubTk    := toDummyOptional? isPublic
-    let metaTk   := toDummyOptional? isMeta
-    let ncTk     := toDummyOptional? isNoncomputable
-    `(sectionHeader|
-      $[@[expose%$exposeTk?]]? $[public%$pubTk]? $[noncomputable%$ncTk]? $[meta%$metaTk]?)
 
-/-- Applies a `sectionHeader` syntax of the form `(@[expose])? (public)? (noncomputable)? (meta)?`
-to the current scope, overwriting the values (rather than merging them). For instance, if `public`
-is absent, the resulting scope now has `isPublic := false`, even if it was `true` before. -/
-def unreifySectionHeader : TSyntax ``Parser.Command.sectionHeader → CommandElabM Unit
-  | `(Parser.Command.sectionHeader|
-      $[@[expose%$exposeTk]]? $[public%$pubTk]? $[noncomputable%$ncTk]? $[meta%$metaTk]?) => do
-      let isPublic := pubTk.isSome
-      let isMeta := metaTk.isSome
-      -- `sectionHeader` parses `expose` directly, not as an `attrInstance`.
-      let attrs : List (TSyntax ``Parser.Term.attrInstance) ←
-        if let some exposeTk := exposeTk then
-          pure [← withRef exposeTk `(Parser.Term.attrInstance| expose)] else pure []
-      let isNoncomputable := ncTk.isSome
-      modifyScope fun s => { s with isPublic, isMeta, isNoncomputable, attrs }
-  | _ => throwUnsupportedSyntax
+-- /-- Applies a `sectionHeader` syntax of the form `(@[expose])? (public)? (noncomputable)? (meta)?`
+-- to the current scope, overwriting the values (rather than merging them). For instance, if `public`
+-- is absent, the resulting scope now has `isPublic := false`, even if it was `true` before. -/
+-- def unreifySectionHeader : TSyntax ``Parser.Command.sectionHeader → CommandElabM Unit
+--   | `(Parser.Command.sectionHeader|
+--       $[@[expose%$exposeTk]]? $[public%$pubTk]? $[noncomputable%$ncTk]? $[meta%$metaTk]?) => do
+--       let isPublic := pubTk.isSome
+--       let isMeta := metaTk.isSome
+--       -- `sectionHeader` parses `expose` directly, not as an `attrInstance`.
+--       let attrs : List (TSyntax ``Parser.Term.attrInstance) ←
+--         if let some exposeTk := exposeTk then
+--           pure [← withRef exposeTk `(Parser.Term.attrInstance| expose)] else pure []
+--       let isNoncomputable := ncTk.isSome
+--       modifyScope fun s => { s with isPublic, isMeta, isNoncomputable, attrs }
+--   | _ => throwUnsupportedSyntax
 
 end header
 
@@ -135,75 +138,71 @@ def reifyOpenDecls {m} [Monad m] [MonadQuotation m] (openDecls : List OpenDecl) 
         `(reifiedOpenDecl| (@$(mkIdent ns) hiding $except*))
   `(reifiedOpenStx| open $reifiedOpens*)
 
-/-- Activates scopes associated with an `OpenDecl` as `open` would when creating that `OpenDecl`. -/
-def _root_.Lean.OpenDecl.activate {m : Type → Type}
-    [Monad m] [MonadEnv m] [MonadLiftT (ST IO.RealWorld) m] :
-    OpenDecl → m Unit
-  | .simple ns _  => activateScoped ns
-  | .explicit _ _ => pure () -- `open` never activates scopes when creating these
 
 -- TODO: it's possible we should register namespaces if they don't exist.
-/-- Turns reified syntax for a single `open` such as `@foo.bar` into an `OpenDecl`, activating
-scopes as `open` would if `activateScopes := true` (the default). -/
-def unreifyOpenDecl (openDecl : TSyntax ``reifiedOpenDecl) (activateScopes := true) :
-    CommandElabM OpenDecl :=
-  match openDecl with
-  | `(reifiedOpenDecl| @$id) => do
-    if activateScopes then activateScoped id.getId
-    return .simple id.getId []
-  | `(reifiedOpenDecl| (@$id hiding $hidden*)) => do
-    if activateScopes then activateScoped id.getId
-    return .simple id.getId <| (hidden.map (·.getId)).toList
-  | `(reifiedOpenDecl| ($id → @$decl)) =>
-    -- `open` never activates scopes in these cases. See `elabOpenDecl`.
-    return .explicit id.getId decl.getId
-  | _ => throwUnsupportedSyntax
+-- /-- Turns reified syntax for a single `open` such as `@foo.bar` into an `OpenDecl`, activating
+-- scopes as `open` would if `activateScopes := true` (the default). -/
+-- def unreifyOpenDecl (openDecl : TSyntax ``reifiedOpenDecl) (activateScopes := true) :
+--     CommandElabM OpenDecl :=
+--   match openDecl with
+--   | `(reifiedOpenDecl| @$id) => do
+--     if activateScopes then activateScoped id.getId
+--     return .simple id.getId []
+--   | `(reifiedOpenDecl| (@$id hiding $hidden*)) => do
+--     if activateScopes then activateScoped id.getId
+--     return .simple id.getId <| (hidden.map (·.getId)).toList
+--   | `(reifiedOpenDecl| ($id → @$decl)) =>
+--     -- `open` never activates scopes in these cases. See `elabOpenDecl`.
+--     return .explicit id.getId decl.getId
+--   | _ => throwUnsupportedSyntax
 
-/-- Turns reified syntax for `open @id ...` such as `open @foo.bar ...` into `OpenDecl`s
-(activating scopes as appropriate) and modifies the current scope to use exactly those open
-declarations (erasing whatever open declarations were present before). Note that the resulting
-`openDecls` do not depend on the original `openDecls` or original scope in any way. -/
-def unreifyOpenDecls (openDeclsStx : TSyntaxArray ``reifiedOpenDecl) : CommandElabM Unit := do
-  let openDecls ← openDeclsStx.foldlM (init := []) fun openDecls openDeclStx =>
-    return (← unreifyOpenDecl openDeclStx) :: openDecls
-  modifyScope fun s => { s with openDecls }
+-- /-- Turns reified syntax for `open @id ...` such as `open @foo.bar ...` into `OpenDecl`s
+-- (activating scopes as appropriate) and modifies the current scope to use exactly those open
+-- declarations (erasing whatever open declarations were present before). Note that the resulting
+-- `openDecls` do not depend on the original `openDecls` or original scope in any way. -/
+-- def unreifyOpenDecls (openDeclsStx : TSyntaxArray ``reifiedOpenDecl) : CommandElabM Unit := do
+--   let openDecls ← openDeclsStx.foldlM (init := []) fun openDecls openDeclStx =>
+--     return (← unreifyOpenDecl openDeclStx) :: openDecls
+--   modifyScope fun s => { s with openDecls }
 
 section openScoped
+
+-- TODO: move
 
 /-- `current.minus without` yields a `NameSet` containing the elements of `current` not present in
 `without`. -/
 @[inline] private def _root_.Lean.NameSet.minus (current without : NameSet) : NameSet :=
   if without.isEmpty then current else current.filter (!without.contains ·)
 
-/-- An extension we can trust to always be present, whose active scopes reflect the result of
-`open`s and are likely not altered separately from the rest of the scoped environment extensions by
-some metaprogram. We use the parser extension. -/
-@[inline] private def referenceScopedExt := Parser.parserExtension.ext
+-- /-- An extension we can trust to always be present, whose active scopes reflect the result of
+-- `open`s and are likely not altered separately from the rest of the scoped environment extensions by
+-- some metaprogram. We use the parser extension. -/
+-- @[inline] private def referenceScopedExt := Parser.parserExtension.ext
 
-/-- The active scopes in scoped environment extensions, as determined by a reference
-extension. Does not account for alterations to individual environment extensions that may
-be performed by some metaprograms. -/
-def _root_.Lean.Environment.activeScopes (env : Environment) : NameSet :=
-  match referenceScopedExt.getState (asyncMode := .local) env |>.stateStack with
-  | s :: _ => s.activeScopes
-  | _ => {}
+-- /-- The active scopes in scoped environment extensions, as determined by a reference
+-- extension. Does not account for alterations to individual environment extensions that may
+-- be performed by some metaprograms. -/
+-- def _root_.Lean.Environment.activeScopes (env : Environment) : NameSet :=
+--   match referenceScopedExt.getState (asyncMode := .local) env |>.stateStack with
+--   | s :: _ => s.activeScopes
+--   | _ => {}
 
-/-- The active scopes in scoped env extensions that are *not* implied by the
-given namespace and open decls (as determined by the active scopes in a reference environment
-extension). These extra active scopes are typically produced by `open scoped`. See also
-`Lean.Elab.Command.extraScoped : CommandElabM NameSet`. -/
-protected def _root_.Lean.Environment.extraActiveScopes (env : Environment)
-    (currNamespace : Name) (openDecls : List OpenDecl) : NameSet := Id.run do
-  -- Note that each `open` that adds `.simple` activates the corresponding scopes.
-  let impliedScopes : NameSet := openDecls.foldl (init := {}) fun
-    | acc, .simple ns _ => if ns.isAnonymous then acc else acc.insert ns
-    | acc, _ => acc
-  -- When `namespace ns` happened (or whatever sequence of `namespace`s), `addScopes` traversed all
-  -- prefixes of `ns`. So we expect those to be there.
-  -- Note that `addScope` in `elabNamespace` does not add to the open decls, so this is necessary.
-  let impliedScopes := currNamespace.foldrPrefixes (init := impliedScopes) fun n acc =>
-    if n.isAnonymous then acc else acc.insert n
-  return env.activeScopes.minus impliedScopes
+-- /-- The active scopes in scoped env extensions that are *not* implied by the
+-- given namespace and open decls (as determined by the active scopes in a reference environment
+-- extension). These extra active scopes are typically produced by `open scoped`. See also
+-- `Lean.Elab.Command.extraScoped : CommandElabM NameSet`. -/
+-- protected def _root_.Lean.Environment.extraActiveScopes (env : Environment)
+--     (currNamespace : Name) (openDecls : List OpenDecl) : NameSet := Id.run do
+--   -- Note that each `open` that adds `.simple` activates the corresponding scopes.
+--   let impliedScopes : NameSet := openDecls.foldl (init := {}) fun
+--     | acc, .simple ns _ => if ns.isAnonymous then acc else acc.insert ns
+--     | acc, _ => acc
+--   -- When `namespace ns` happened (or whatever sequence of `namespace`s), `addScopes` traversed all
+--   -- prefixes of `ns`. So we expect those to be there.
+--   -- Note that `addScope` in `elabNamespace` does not add to the open decls, so this is necessary.
+--   let impliedScopes := currNamespace.foldrPrefixes (init := impliedScopes) fun n acc =>
+--     if n.isAnonymous then acc else acc.insert n
+--   return env.activeScopes.minus impliedScopes
 
 /-- The active scopes in scoped env extensions that are *not* implied by the current namespace and
 open decls (as determined by the active scopes in a reference environment extension). These extra
@@ -211,20 +210,7 @@ active scopes are typically produced by `open scoped`. -/
 def _root_.Lean.Elab.Command.extraActiveScopes : CommandElabM NameSet :=
   return (← getEnv).extraActiveScopes (← getCurrNamespace) (← getOpenDecls)
 
-/-- Converts the extra active scopes into reified `open scoped` syntax. -/
-def reifyExtraOpenScopes : CommandElabM (Option (TSyntax ``reifiedOpenScopedStx)) := do
-  let extra ← extraActiveScopes
-  if extra.isEmpty then return none
-  let extraScoped ← extra.toArray.mapM fun n => `(reifiedSimpleOpenIdent| @$(mkIdent n))
-  `(reifiedOpenScopedStx| open scoped $extraScoped*)
 
-/-- Directly activates the scopes in reified `open scoped @id₁ @id₂ ...` syntax. Does *not* reset
-the scopes first. -/
-def unreifyOpenScoped : TSyntax ``reifiedOpenScopedStx → CommandElabM Unit
-  | `(reifiedOpenScopedStx| open scoped $[@$openScopedDecls:ident]*) => do
-    for openScoped in openScopedDecls do
-      activateScoped openScoped.getId.eraseMacroScopes
-  | _ => throwUnsupportedSyntax
 
 end openScoped
 

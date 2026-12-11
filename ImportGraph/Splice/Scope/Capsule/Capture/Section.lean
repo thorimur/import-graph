@@ -1,6 +1,6 @@
 module
 
-public import ImportGraph.Splice.Scope.Capsule.Section
+public import ImportGraph.Splice.Scope.Capsule.Basic.Section
 public import Lean.Elab.Command
 
 open Lean Meta Elab Command

@@ -20,6 +20,16 @@ structure ScopeCapsule.Section where
   well. -/
   isExposed : Bool := false
 
+/-- Whether the section has been modified from the default section (i.e. whether it is `meta`,
+`public`, `@[expose]`d, or `noncomputable`). -/
+@[inline] def ScopeCapsule.Section.isModified (s : ScopeCapsule.Section) :=
+  s.isPublic || s.isExposed || s.isMeta || s.isNoncomputable
+
+/-- Whether the section has not been modified from the default section (i.e. not `meta`,
+not `public`, not `@[expose]`d, and not `noncomputable`). -/
+@[inline] def ScopeCapsule.Section.isUnmodified (s : ScopeCapsule.Section) :=
+  !s.isModified
+
 def ScopeCapsule.Section.le (s₁ s₂ : ScopeCapsule.Section) : Bool :=
   s₁.isExposed ≤ s₂.isExposed
     && s₁.isPublic ≤ s₂.isPublic

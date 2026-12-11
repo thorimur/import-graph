@@ -7,8 +7,8 @@ module
 
 public import ImportGraph.Lean.Name
 public import Lean.Elab.Declaration
-public import ImportGraph.Splice.Scope.Capsule.Section
-public import ImportGraph.Splice.Scope.Capsule.Var
+public import ImportGraph.Splice.Scope.Capsule.Basic.Section
+public import ImportGraph.Splice.Scope.Capsule.Basic.Var
 
 /-!
 # `ScopeCapsule`

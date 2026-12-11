@@ -1,6 +1,6 @@
 module
 
-public import ImportGraph.Splice.Scope.Capsule.Var
+public import ImportGraph.Splice.Scope.Capsule.Basic.Var
 public import Lean.Elab.Command.Scope
 meta import Lean.Parser.Term
 
@@ -32,15 +32,6 @@ where
     let numVars := ids.size
     ids.mapIdx fun idx id =>
       { srcDecl, numVars, id? := some (idx, id), type?, annotation?, binderInfo }
-
--- TODO: move to Unencapsulate or equivalent?
-/-- Collects the binders from `vars`, deduplicating as appropriate. -/
-def toBinders (vars : Array Var) : Array (TSyntax ``Parser.Term.bracketedBinder) := Id.run do
-  let mut varDecls : Array (TSyntax ``Parser.Term.bracketedBinder) := #[]
-  for var in vars do
-    unless varDecls.contains var.srcDecl do
-      varDecls := varDecls.push var.srcDecl
-  return varDecls
 
 end ScopeCapsule.Var
 
