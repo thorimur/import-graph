@@ -33,6 +33,7 @@ def Lean.Environment.activeScopes (env : Environment) : NameSet :=
   | s :: _ => s.activeScopes
   | _ => {}
 
+-- TODO: split off and import separately in `*.Syntax.Core`?
 /-- The scopes that have been opened due to the given `OpenDecl`s and the current namespace.
 
 This assumes that the namespace and `OpenDecl`s are coming from `namespace` and `open` commands as
@@ -48,12 +49,16 @@ def Scope.impliedActiveScopes (currNamespace : Name) (openDecls : List OpenDecl)
   currNamespace.foldrPrefixes (init := impliedScopes) fun n acc =>
     if n.isAnonymous then acc else acc.insert n
 
-/-- The active scopes in scoped env extensions that are *not* implied by the
-given namespace and open decls (as determined by the active scopes in a reference environment
-extension). These extra active scopes are typically produced by `open scoped`. -/
-def Lean.Environment.extraActiveScopes
-    (currNamespace : Name) (openDecls : List OpenDecl) (env : Environment) : NameSet := Id.run do
-  return env.activeScopes \ Scope.impliedActiveScopes currNamespace openDecls
+/-- The active scopes that are *not* implied by the given namespace and open decls. These extra
+active scopes are typically produced by `open scoped`. -/
+def extraActiveScopes (activeScopes : NameSet) (currNamespace : Name)
+    (openDecls : List OpenDecl) : NameSet :=
+  activeScopes \ Scope.impliedActiveScopes currNamespace openDecls
+
+@[inline, inherit_doc ImportGraph.Splice.extraActiveScopes]
+def Lean.Environment.extraActiveScopes (currNamespace : Name)
+    (openDecls : List OpenDecl) (env : Environment) : NameSet :=
+  env.activeScopes \ Scope.impliedActiveScopes currNamespace openDecls
 
 /-- Activates scopes associated with an `OpenDecl` as `open` would when creating that `OpenDecl`. -/
 def Lean.OpenDecl.activate {m : Type → Type}

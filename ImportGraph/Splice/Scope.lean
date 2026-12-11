@@ -9,7 +9,7 @@ public meta import ImportGraph.Lean.Syntax
 public meta import ImportGraph.Lean.Name
 public meta import ImportGraph.Splice.Scope.Modify
 public meta import Lean.Elab.BuiltinCommand
-public import ImportGraph.Splice.Scope.Parser
+public import ImportGraph.Splice.Scope.Capsule.Parser
 public meta import Lean.Meta.Tactic.TryThis
 public meta import Lean.Elab.Declaration
 
@@ -67,12 +67,6 @@ open ImportGraph.Splice Lean
 
 /- ## `Scope` ↦ `ScopeCapsule` -/
 
-def Lean.Elab.Command.Scope.isExposed (s : Scope) : Bool :=
-  s.attrs.any fun
-    | `(Parser.Term.attrInstance| expose) => true
-    | _ => false
-
-
 /-! ## `ScopeCapsule` ↦ reified scope syntax -/
 
 
@@ -113,31 +107,6 @@ open Parser.Command
 end header
 
 section openDecls
-
-/-- Convert `OpenDecl`s into reified `open @id₁ @id₂ ...` syntax. -/
-def reifyOpenDecls {m} [Monad m] [MonadQuotation m] (openDecls : List OpenDecl) (dedup := true) :
-    m (Option (TSyntax ``reifiedOpenStx)) := do
-  if openDecls.isEmpty then return none
-  /- The outermost elements of `openDecls` are the most recent, and should come last in an `open` -/
-  let revOpenDecls := openDecls.reverse
-  /- Lean may duplicate open declarations occasionally due to leanprover/lean4#13353. This function
-  deduplicates exactly-duplicated `OpenDecl`s by removing the later occurrences.
-
-  The innermost elements of `openDecls` actually affect name resolution first, so we want to keep
-  the first instances of duplicate elements in `revOpenDecls`, not in `openDecls`. -/
-  -- TODO: consider a better approach than `eraseDups` if possible
-  let revOpenDecls := if dedup then revOpenDecls.eraseDups else revOpenDecls
-  -- Note that the last element of `openDecls` becomes the first element of `reifiedOpens`,
-  -- since the outermost `OpenDecl` is the most recent.
-  let reifiedOpens ← revOpenDecls.toArray.mapM fun
-    | .explicit id declName =>
-      `(reifiedOpenDecl| ($(mkIdent id) → @$(mkIdent declName)))
-    | .simple ns except =>
-      if except.isEmpty then `(reifiedOpenDecl| @$(mkIdent ns)) else
-        let except := except.toArray.map mkIdent
-        `(reifiedOpenDecl| (@$(mkIdent ns) hiding $except*))
-  `(reifiedOpenStx| open $reifiedOpens*)
-
 
 -- TODO: it's possible we should register namespaces if they don't exist.
 -- /-- Turns reified syntax for a single `open` such as `@foo.bar` into an `OpenDecl`, activating
@@ -218,31 +187,6 @@ end openDecls
 
 section setOption
 
-/-
-Note: options set in the lakefile are commingled in the base scope with options set in the
-module, so it is not easy to split them up. Though, including the lakefile options is arguably
-better for transportation between libraries, so we only exclude internal or editor options.
-
-TODO: make ignored options extensible.
--/
-
-/-- Gets the current options after erasing the options set by Lean itself, including `Elab.async`
-(only) if it has not been changed by the user from the default of `true`. Note that this includes
-the options set in the lakefile.
-
-The result should be the same in both the language server and `lake build`. -/
-def getUserOptions : CommandElabM Options := do
-  let opts := (← getOptions).erase `internal.cmdlineSnapshots |>.erase `Elab.inServer
-  if opts.get? `Elab.async matches some true then return opts.erase `Elab.async else return opts
-
-/-- Reifies the given `Options` into `set_options ...` syntax if there are any. -/
-def reifySetOptions? (opts : Options) : CommandElabM (Option (TSyntax ``reifiedSetOptionsStx)) := do
-  let mut kvs := #[]
-  for (key, val) in opts do
-    let some val := val.toSetOptionValueSyntax? | continue
-    kvs := kvs.push <|← `(reifiedOptionKeyValue| $(mkIdent key) $val)
-  if kvs.isEmpty then pure none else some <$> `(reifiedSetOptionsStx| set_options $kvs,*)
-
 /-- Overwrites the current options with those given in the `set_options ...` syntax. Elaborates the
 option values normally, populating the infotrees for hovers. -/
 def unreifySetOptions : TSyntax ``reifiedSetOptionsStx → CommandElabM Unit
@@ -255,25 +199,6 @@ def unreifySetOptions : TSyntax ``reifiedSetOptionsStx → CommandElabM Unit
   | _ => throwUnsupportedSyntax
 
 end setOption
-
-section universes
-
-/-- Reifies the current level names into `universe ...` syntax if there are any. -/
-def reifyLevelNames? : CommandElabM (Option (TSyntax ``Parser.Command.universe)) := do
-  let levelNames ← getLevelNames
-  if levelNames.isEmpty then pure none else
-    some <$> `(Parser.Command.universe| universe $(levelNames.toArray.reverse.map mkIdent)*)
-
-end universes
-
-section namespaces
-
-/-- Reifies the current namespace into `namespace ...` syntax if not in the root namespace. -/
-def reifyCurrNamespace? : CommandElabM (Option (TSyntax ``Parser.Command.namespace)) := do
-  let ns ← getCurrNamespace
-  if ns.isAnonymous then pure none else `(Parser.Command.namespace| namespace $(mkIdent ns))
-
-end namespaces
 
 section variables
 

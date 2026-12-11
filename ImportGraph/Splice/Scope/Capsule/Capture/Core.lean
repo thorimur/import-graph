@@ -12,6 +12,13 @@ open ImportGraph.Splice
 
 -- TODO: move somewhere more scope-related? Modify?
 -- TODO: find other options (max memory?) and make this extensible?
+/-
+Note: options set in the lakefile are commingled in the base scope with options set in the
+module, so it is not easy to split them up. Though, including the lakefile options is arguably
+better for transportation between libraries, so we only exclude internal or editor options.
+
+TODO: make ignored options extensible.
+-/
 /-- Gets the current options after erasing the options set by Lean itself, including `Elab.async`
 (only) if it has not been changed by the user from the default of `true`. Note that this includes
 the options set in the lakefile.
