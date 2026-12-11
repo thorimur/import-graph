@@ -8,6 +8,8 @@ module
 public meta import ImportGraph.Lean.Syntax
 public meta import ImportGraph.Lean.Name
 public meta import ImportGraph.Splice.Scope.Modify
+public meta import ImportGraph.Splice.Scope.Capsule.Capture.Core
+public meta import ImportGraph.Splice.Scope.Capsule.Syntax.Core
 public meta import Lean.Elab.BuiltinCommand
 public import ImportGraph.Splice.Scope.Capsule.Parser
 public meta import Lean.Meta.Tactic.TryThis
@@ -65,18 +67,7 @@ namespace ImportGraph.Splice
 
 open ImportGraph.Splice Lean
 
-/- ## `Scope` ↦ `ScopeCapsule` -/
-
 /-! ## `ScopeCapsule` ↦ reified scope syntax -/
-
-
-
--- TODO: ehhh...
--- /-- Sets the current scope to the scope given in `ScopeCapsule`, ignoring the current scope
--- entirely. -/
--- def ScopeCapsule.restore (capsule : ScopeCapsule)
---     (resetScopedTo : ScopedEnvExtension.ResetTo := .initialState) : CommandElabM Unit := do
---   resetScopes resetScopedTo
 
 
 
@@ -143,36 +134,6 @@ section openScoped
 @[inline] private def _root_.Lean.NameSet.minus (current without : NameSet) : NameSet :=
   if without.isEmpty then current else current.filter (!without.contains ·)
 
--- /-- An extension we can trust to always be present, whose active scopes reflect the result of
--- `open`s and are likely not altered separately from the rest of the scoped environment extensions by
--- some metaprogram. We use the parser extension. -/
--- @[inline] private def referenceScopedExt := Parser.parserExtension.ext
-
--- /-- The active scopes in scoped environment extensions, as determined by a reference
--- extension. Does not account for alterations to individual environment extensions that may
--- be performed by some metaprograms. -/
--- def _root_.Lean.Environment.activeScopes (env : Environment) : NameSet :=
---   match referenceScopedExt.getState (asyncMode := .local) env |>.stateStack with
---   | s :: _ => s.activeScopes
---   | _ => {}
-
--- /-- The active scopes in scoped env extensions that are *not* implied by the
--- given namespace and open decls (as determined by the active scopes in a reference environment
--- extension). These extra active scopes are typically produced by `open scoped`. See also
--- `Lean.Elab.Command.extraScoped : CommandElabM NameSet`. -/
--- protected def _root_.Lean.Environment.extraActiveScopes (env : Environment)
---     (currNamespace : Name) (openDecls : List OpenDecl) : NameSet := Id.run do
---   -- Note that each `open` that adds `.simple` activates the corresponding scopes.
---   let impliedScopes : NameSet := openDecls.foldl (init := {}) fun
---     | acc, .simple ns _ => if ns.isAnonymous then acc else acc.insert ns
---     | acc, _ => acc
---   -- When `namespace ns` happened (or whatever sequence of `namespace`s), `addScopes` traversed all
---   -- prefixes of `ns`. So we expect those to be there.
---   -- Note that `addScope` in `elabNamespace` does not add to the open decls, so this is necessary.
---   let impliedScopes := currNamespace.foldrPrefixes (init := impliedScopes) fun n acc =>
---     if n.isAnonymous then acc else acc.insert n
---   return env.activeScopes.minus impliedScopes
-
 /-- The active scopes in scoped env extensions that are *not* implied by the current namespace and
 open decls (as determined by the active scopes in a reference environment extension). These extra
 active scopes are typically produced by `open scoped`. -/
@@ -187,110 +148,65 @@ end openDecls
 
 section setOption
 
-/-- Overwrites the current options with those given in the `set_options ...` syntax. Elaborates the
-option values normally, populating the infotrees for hovers. -/
-def unreifySetOptions : TSyntax ``reifiedSetOptionsStx → CommandElabM Unit
-  | `(reifiedSetOptionsStx| set_options $keyVals:reifiedOptionKeyValue,*) => do
-  for keyVal in keyVals.getElems do
-    let `(reifiedOptionKeyValue| $id $val) := keyVal | throwUnsupportedSyntax
-    -- Note that `elabSetOption` adds to the current options.
-    let (opts, _) ← Elab.elabSetOption id val
-    modifyScope fun s => { s with opts }
-  | _ => throwUnsupportedSyntax
+-- /-- Overwrites the current options with those given in the `set_options ...` syntax. Elaborates
+-- the option values normally, populating the infotrees for hovers. -/
+-- def unreifySetOptions : TSyntax ``reifiedSetOptionsStx → CommandElabM Unit
+--   | `(reifiedSetOptionsStx| set_options $keyVals:reifiedOptionKeyValue,*) => do
+--   for keyVal in keyVals.getElems do
+--     let `(reifiedOptionKeyValue| $id $val) := keyVal | throwUnsupportedSyntax
+--     -- Note that `elabSetOption` adds to the current options.
+--     let (opts, _) ← Elab.elabSetOption id val
+--     modifyScope fun s => { s with opts }
+--   | _ => throwUnsupportedSyntax
 
 end setOption
 
 section variables
 
-/-- Reifies current section variables into `variable ...` syntax if there are any. -/
-def reifyVariables? : CommandElabM (Option (TSyntax ``Parser.Command.variable)) := do
-  let { varDecls .. } ← getScope
-  if varDecls.isEmpty then return none
-  let varDecls := varDecls.map (⟨·.raw.unsetTrailing⟩)
-  `(Parser.Command.variable| variable $varDecls*)
-
-/-- Reifies current `include`d section variables into `include ...` syntax if there are any. -/
-def reifyInclude? : CommandElabM (Option (TSyntax ``Parser.Command.include)) := do
-  let { includedVars .. } ← getScope
-  if includedVars.isEmpty then return none
-  `(Parser.Command.include| include $(includedVars.toArray.map (mkIdent ·.eraseMacroScopes))*)
-
-/-- Reifies current `omit`ted section variables into `omit ...` syntax if there are any. -/
-def reifyOmit? : CommandElabM (Option (TSyntax ``Parser.Command.omit)) := do
-  let { omittedVars, varUIds, varDecls .. } ← getScope
-  if omittedVars.isEmpty then return none
-  let mut omittedIdentOrBinder : TSyntaxArray [`ident, `Lean.Parser.Term.instBinder] := #[]
-  for var in omittedVars do
-    for uid in varUIds, stx in varDecls do
-      if uid = var then
-        if stx.raw.isOfKind ``Parser.Term.instBinder then
-          omittedIdentOrBinder := omittedIdentOrBinder.push ⟨stx.raw.unsetTrailing⟩
-        else
-          omittedIdentOrBinder := omittedIdentOrBinder.push (mkIdent uid.eraseMacroScopes)
-        break
-  `(Parser.Command.omit| omit $(omittedIdentOrBinder)*)
-
-/-- Elaborates the `variable`, `include`, and `omit` syntax in the reified variable syntax. Does
-*not* reset the scopes first. -/
-def unreifyVariables : TSyntax ``reifiedVariableStx → CommandElabM Unit
-  | `(reifiedVariableStx| $vars $[$included]? $[$omitted]?) => do
-      elabVariable vars
-      -- Note: we assume these are disjoint, and order of elaboration is irrelevant.
-      included.forM (elabInclude ·)
-      omitted.forM (elabOmit ·)
-  | _ => throwUnsupportedSyntax
+-- /-- Elaborates the `variable`, `include`, and `omit` syntax in the reified variable syntax. Does
+-- *not* reset the scopes first. -/
+-- def unreifyVariables : TSyntax ``reifiedVariableStx → CommandElabM Unit
+--   | `(reifiedVariableStx| $vars $[$included]? $[$omitted]?) => do
+--       elabVariable vars
+--       -- Note: we assume these are disjoint, and order of elaboration is irrelevant.
+--       included.forM (elabInclude ·)
+--       omitted.forM (elabOmit ·)
+--   | _ => throwUnsupportedSyntax
 
 end variables
 
 
 
-/-- Resets the scopes, then creates the scope described in the syntactic scope specification. By
-default, this resets scoped environment extensions by reconstructing their initial state from
-imported entries, but does *not* clear the exported entries. See `ScopedEnvExtension.ResetTo` for
-other possibilities. -/
-def unreifyScope (stx : TSyntax ``scopeStx)
-    (resetEnvExtensionsTo : ScopedEnvExtension.ResetTo := .initialState) :
-    CommandElabM Unit :=
-  match stx with
-  | `(scopeStx| $[$sectionHeader section]?
-      $[$universeStx:universe]?
-      $[$namespaceStx:namespace]?
-      $[open $openDecls:reifiedOpenDecl*]?
-      $[$openScoped:reifiedOpenScopedStx]?
-      $[$setOptions:reifiedSetOptionsStx]?
-      $[$vars]?) => do
-    resetScopes resetEnvExtensionsTo
-    sectionHeader.forM unreifySectionHeader
-    universeStx.forM (elabUniverse ·)
-    namespaceStx.forM (elabNamespace ·)
-    openDecls.forM unreifyOpenDecls
-    openScoped.forM unreifyOpenScoped
-    setOptions.forM unreifySetOptions
-    vars.forM unreifyVariables
-  | _ => throwUnsupportedSyntax
+-- TODO: restore via `ScopeCapsule.set` (see `Capsule/Modify.lean`). The parsing half is now
+-- `ScopeCapsule.ofSyntax?`.
+-- /-- Resets the scopes, then creates the scope described in the syntactic scope specification. By
+-- default, this resets scoped environment extensions by reconstructing their initial state from
+-- imported entries, but does *not* clear the exported entries. See `ScopedEnvExtension.ResetTo` for
+-- other possibilities. -/
+-- def unreifyScope (stx : TSyntax ``scopeStx)
+--     (resetEnvExtensionsTo : ScopedEnvExtension.ResetTo := .initialState) :
+--     CommandElabM Unit :=
+--   match stx with
+--   | `(scopeStx| $[$sectionHeader section]?
+--       $[$universeStx:universe]?
+--       $[$namespaceStx:namespace]?
+--       $[open $openDecls:reifiedOpenDecl*]?
+--       $[$openScoped:reifiedOpenScopedStx]?
+--       $[$setOptions:reifiedSetOptionsStx]?
+--       $[$vars]?) => do
+--     resetScopes resetEnvExtensionsTo
+--     sectionHeader.forM unreifySectionHeader
+--     universeStx.forM (elabUniverse ·)
+--     namespaceStx.forM (elabNamespace ·)
+--     openDecls.forM unreifyOpenDecls
+--     openScoped.forM unreifyOpenScoped
+--     setOptions.forM unreifySetOptions
+--     vars.forM unreifyVariables
+--   | _ => throwUnsupportedSyntax
 
 /-- Reifies aspects of the current scope into a `scopeStx` scope specification. See `scopeStx`. -/
 def reifyScope : CommandElabM (TSyntax ``scopeStx) := do
-  let sectionHeader ← reifySectionHeader (← getScope)
-  let universes ← reifyLevelNames?
-  let namespaceStx ← reifyCurrNamespace?
-  let opens ← reifyOpenDecls (← getOpenDecls)
-  let extraOpenScoped ← reifyExtraOpenScopes
-  let setOptions ← reifySetOptions? (← getUserOptions)
-  let variables ← (← reifyVariables?).mapM fun vars => do
-    `(reifiedVariableStx| $vars $(← reifyInclude?)? $(← reifyOmit?)?)
-  `(scopeStx| $[$sectionHeader section]?
-    $[$universes]?
-    $[$namespaceStx]?
-    $[$opens]?
-    $[$extraOpenScoped]?
-    $[$setOptions]?
-    $[$variables]?)
-    /- TODO: technically the variable parsing could change if a scope is opened earlier. This is
-    probably important...it'll mean (1) detecting if any variable syntax is scoped (2) writing a
-    more detailed parser for `scopeStx` that opens the named scopes! -/
-
-    -- We also could account for `open (scoped) ... in variable` but it would have to be ad-hoc.
+  ((← getScope).capture (← getEnv).activeScopes).toSyntax
 
 /-- Runs `x` and also returns the messages it logged. If `keepNewMessages := true`, keeps the messages produced by `x` in the monad's message log. -/
 def withNewMessages (x : CommandElabM α) (keepNewMessages := true)
@@ -304,29 +220,6 @@ def withNewMessages (x : CommandElabM α) (keepNewMessages := true)
       modify fun s => { s with messages := saved ++ s.messages }
     else
       modify fun s => { s with messages := saved }
-
-/-
-    | .explicit id declName =>
-      `(reifiedOpenDecl| ($(mkIdent id) → @$(mkIdent declName)))
-    | .simple ns except =>
-      if except.isEmpty then `(reifiedOpenDecl| @$(mkIdent ns)) else
-        let except := except.toArray.map mkIdent
-        `(reifiedOpenDecl| (@$(mkIdent ns) hiding $except*))
--/
-
-def toOpenDeclStx : TSyntax ``reifiedOpenDecl → CommandElabM (TSyntax ``Parser.Command.openDecl)
-  | `(reifiedOpenDecl| @$id:ident) => `(Parser.Command.openDecl| $id:ident)
-  | `(reifiedOpenDecl| ($id:ident → @$declName:ident)) => throwUnsupportedSyntax -- TODO
-  | `(reifiedOpenDecl| (@$id:ident hiding $decl*)) =>
-    `(Parser.Command.openDecl| $id:ident hiding $decl*)
-  | _ => throwUnsupportedSyntax
-
-def toRawOpenDecl : TSyntax ``reifiedOpenDecl → CommandElabM OpenDecl
-  | `(reifiedOpenDecl| @$id:ident) => return .simple id.getId []
-  | `(reifiedOpenDecl| ($id:ident → @$declName:ident)) => throwUnsupportedSyntax -- TODO
-  | `(reifiedOpenDecl| (@$id:ident hiding $except*)) =>
-    return .simple id.getId (except.map (·.getId)).toList
-  | _ => throwUnsupportedSyntax
 
 def Lean.MessageLog.isEmpty (log : MessageLog) : Bool :=
   log.reported.isEmpty && log.unreported.isEmpty
@@ -348,12 +241,12 @@ def unreifyOpens (reifiedOpen : TSyntax ``reifiedOpenStx) : CommandElabM Unreify
   let startingOpens ← getOpenDecls
   for decl in decls do
     let s ← get
-    let intendedOpen ← toRawOpenDecl decl
+    let some intendedOpen := Lean.OpenDecl.ofSyntax? decl | throwUnsupportedSyntax
     -- does not require the `open` to succeed:
     intendedOpens := intendedOpens.push (decl, intendedOpen)
     if (← getOpenDecls).contains intendedOpen then
       continue
-    let declStx ← toOpenDeclStx decl
+    let some declStx ← intendedOpen.toSurfaceSyntax? | throwUnsupportedSyntax -- TODO
     let (openDecls, msgs) ← do
       try
         withNewMessages <| elabOpenDecl declStx
@@ -605,38 +498,15 @@ def toEntranceRawSurfaceSyntax : TSyntax ``scopeStx → CommandElabM (TSyntaxArr
     if let some opens := opens then
       let result ← unreifyOpens opens
       -- TODO: log result info
-    let mut sectionMods : SectionScopeCapsule := {}
-      if let some sectionHeader := sectionHeader then
-        -- TODO: abstract out
-        match sectionHeader with
-        | `(Parser.Command.sectionHeader|
-            $[@[expose%$isExposed?]]?
-            $[public%$isPublic?]?
-            $[noncomputable%$isNoncomputable?]?
-            $[meta%$isMeta?]?) =>
-          sectionMods := {
-            isExposed := isExposed?.isSome
-            isPublic := isPublic?.isSome
-            isNoncomputable := isNoncomputable?.isSome
-            isMeta := isMeta?.isSome
-          }
-        | _ => throwUnsupportedSyntax
+    let mut sectionMods : ScopeCapsule.Section := {}
+    if let some sectionHeader := sectionHeader then
+      let some mods := ScopeCapsule.Section.ofSyntax? sectionHeader | throwUnsupportedSyntax
+      sectionMods := mods
     let currentSectionMods := (← getScope).captureSections
     -- `sectionMods \ currentSectionMods` is to be elaborated and `currentSectionMods \ sectionMods` is to be reported. This is a general pattern
     let newSectionMods := sectionMods \ currentSectionMods
-    if newSectionMods.isExposed || newSectionMods.isMeta || newSectionMods.isNoncomputable ||
-        newSectionMods.isPublic then
-      let isExposed? := if newSectionMods.isExposed then some Syntax.missing else none
-      let isPublic? := if newSectionMods.isPublic then some Syntax.missing else none
-      let isNoncomputable? := if newSectionMods.isNoncomputable then some Syntax.missing else none
-      let isMeta? := if newSectionMods.isMeta then some Syntax.missing else none
-      let newCmd ←
-        -- TODO: abstract out
-        `(command|
-            $[@[expose%$isExposed?]]?
-            $[public%$isPublic?]?
-            $[noncomputable%$isNoncomputable?]?
-            $[meta%$isMeta?]? section)
+    if let some newSectionHeader ← newSectionMods.toSyntax then
+      let newCmd ← `(command| $newSectionHeader:sectionHeader section)
       elabCommand newCmd
       cmds := cmds.push newCmd
 
@@ -695,7 +565,8 @@ elab_rules : command
     #[← `(command| #scope! new)]
   logWarning m!"Expected a scope specification generated by `#scope`.{h}"
 | `(#scope! new) => resetScopes
-| `(#scope! $scopeStx:scopeStx) => unreifyScope scopeStx
+-- TODO: restore once `unreifyScope` is restored via `ScopeCapsule.set`.
+-- | `(#scope! $scopeStx:scopeStx) => unreifyScope scopeStx
 
 end
 end Scope
