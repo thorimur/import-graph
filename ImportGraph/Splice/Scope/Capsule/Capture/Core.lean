@@ -1,10 +1,12 @@
 module
 
-import ImportGraph.Splice.Scope.Capsule.Basic.Core
-import ImportGraph.Splice.Scope.Capsule.Capture.Section
-import ImportGraph.Splice.Scope.Capsule.Capture.Var
+public import ImportGraph.Splice.Scope.Capsule.Basic.Core
+public import ImportGraph.Splice.Scope.Capsule.Capture.Section
+public import ImportGraph.Splice.Scope.Capsule.Capture.Var
 
 open Lean Elab Command
+
+public section
 
 namespace ImportGraph.Splice
 
